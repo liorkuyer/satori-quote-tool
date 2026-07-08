@@ -1,5 +1,7 @@
 import { useState, useMemo } from "react";
 import { SATORI_LOGO } from "./logo.js";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 
 
 const SATORI_THEME_CSS = `
@@ -170,6 +172,8 @@ export default function QuoteTool() {
   const [srch, setSrch] = useState("");
   const [domF, setDomF] = useState("All");
   const [plan, setPlan] = useState("II");
+  const [planOv, setPlanOv] = useState({});
+  const [feeOn, setFeeOn] = useState({pfee:true, impl:true, afee:true});
   const [discs, setDiscs] = useState([
     {id:1,lbl:"Q1 2026 discount",rate:"15",on:true},
     {id:2,lbl:"First year discount",rate:"10",on:true},
@@ -199,11 +203,15 @@ export default function QuoteTool() {
   const crPr = getCrPrice(totCr);
   const nApps = Object.keys(sel).length;
   const curPlan = PLANS.find(p => p.id === plan);
-  const planAmt = Math.round(totCr * crPr * curPlan.mult / 1000) * 1000;
+  const planAutoAmt = p => Math.round(totCr * crPr * p.mult / 1000) * 1000;
+  const planAmt = planOv[plan] ? pv(planOv[plan]) : planAutoAmt(curPlan);
 
-  const pfee = effVol > 50000 ? 0 : 35000;
-  const impl = effVol > 50000 ? 0 : 10000;
-  const afee = nApps === 0 ? 0 : nApps * ((effVol/nApps) > 15000 ? 0 : 3000);
+  const pfeeAuto = effVol > 50000 ? 0 : 35000;
+  const implAuto = effVol > 50000 ? 0 : 10000;
+  const afeeAuto = nApps === 0 ? 0 : nApps * ((effVol/nApps) > 15000 ? 0 : 3000);
+  const pfee = feeOn.pfee ? pfeeAuto : 0;
+  const impl = feeOn.impl ? implAuto : 0;
+  const afee = feeOn.afee ? afeeAuto : 0;
   const compTotal = pfee + impl + afee;
 
   const dLines = useMemo(() => discs.filter(d=>d.on).map(d => ({
@@ -257,6 +265,144 @@ export default function QuoteTool() {
     "  CAT#     Input/Output Class        Use Case                                           Cr/study   Annual vol   Satori Credits",
     ...ucRows.map(r => `  ${r.id.padEnd(8)} ${(r.mod+" / "+r.cls).padEnd(26)} ${r.label.padEnd(50)} ${String(r.cr).padStart(4)}    ${$n(r.vol).padStart(9)}    ${$n(r.totCr).padStart(13)}`),
   ].join("\n");
+
+  const exportPDF = () => {
+    const doc = new jsPDF({ unit: "pt", format: "a4" });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const M = 40, HEAD_H = 62, FOOT_H = 46;
+    const custName = cName || "Customer";
+    const brandClr = [214, 51, 108], inkClr = [14, 10, 28], dimClr = [110, 105, 125], lineClr = [225, 222, 232];
+
+    const drawHeader = () => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(...inkClr);
+      doc.text(`Satori Platform at ${custName}`, M, 30);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...dimClr);
+      doc.text("Deployment Proposal", M, 44);
+      doc.setFillColor(...brandClr);
+      doc.roundedRect(pageW - M - 88, 20, 12, 12, 2, 2, "F");
+      doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.setTextColor(...inkClr);
+      doc.text("TestDynamics", pageW - M - 70, 30);
+      doc.setDrawColor(...lineClr);
+      doc.line(M, HEAD_H - 8, pageW - M, HEAD_H - 8);
+    };
+
+    const drawFooter = (pageNum, pageCount) => {
+      doc.setDrawColor(...lineClr);
+      doc.line(M, pageH - FOOT_H + 10, pageW - M, pageH - FOOT_H + 10);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...dimClr);
+      doc.text("© TestDynamics · Confidential & proprietary — not for reproduction or distribution without written permission.", M, pageH - FOOT_H + 24);
+      doc.text(`Page ${pageNum} of ${pageCount}`, pageW - M, pageH - FOOT_H + 24, { align: "right" });
+    };
+
+    drawHeader();
+
+    let y = HEAD_H + 16;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(...inkClr);
+    const introLines = doc.splitTextToSize(
+      `This proposal is issued by TestDynamics Holdings Inc. ("TestDynamics") for ${custName} ("Customer") for use of the Satori Platform, and outlines the pricing and terms below.`,
+      pageW - 2 * M
+    );
+    doc.text(introLines, M, y);
+    y += introLines.length * 12 + 14;
+
+    doc.setFont("helvetica", "bold"); doc.setFontSize(11);
+    doc.text("[1] Terms", M, y);
+    y += 16;
+
+    const feeStatus = (on, auto) => !on ? "Excluded" : auto === 0 ? "Waived" : null;
+    const rows = [
+      ["Platform fee", "Annual software license for platform use. Waived for annual volumes above 50,000 studies.", feeStatus(feeOn.pfee, pfeeAuto) || $c(pfee)],
+      ["Implementation", "Platform installation & configuration by TestDynamics Customer Success (TDCS), up to 20 hours. Waived for annual volumes above 50,000 studies.", feeStatus(feeOn.impl, implAuto) || $c(impl)],
+      [`Application onboarding ×${nApps}`, "$3,000 per application, waived if annual volume exceeds 15,000 studies per application.", feeStatus(feeOn.afee, afeeAuto) || $c(afee)],
+      ["User training", "Remote platform and application training for physicians.", "Included"],
+      ["Annual usage", `${curPlan.name} — ${curPlan.desc}. Committed volume: ${$n(effVol)} studies annually.`, totCr > 0 ? $c(planAmt) : "—"],
+      ["Customer support", "TDCS support, per Master Service Agreement, including periodic software updates.", "Included"],
+      ["Professional services", "Customization, additional training, support, and travel.", "Per TD's price list"],
+    ];
+
+    const summaryRows = [
+      [{ content: "Subtotal (annual)", colSpan: 2, styles: { halign: "right", fontStyle: "bold" } }, { content: $c(planAmt), styles: { fontStyle: "bold" } }],
+      ...dLines.map(d => [{ content: `${d.lbl} (${d.rate}%)`, colSpan: 2, styles: { halign: "right" } }, { content: `-${$c(d.amt)}` }]),
+      [{ content: "After discounts", colSpan: 2, styles: { halign: "right" } }, { content: $c(afterDisc) }],
+      ...(compTotal > 0 ? [[{ content: "Components", colSpan: 2, styles: { halign: "right" } }, { content: $c(compTotal) }]] : []),
+      [{ content: "Total (annual)", colSpan: 2, styles: { halign: "right", fontStyle: "bold", fontSize: 10 } }, { content: $c(grand), styles: { fontStyle: "bold", fontSize: 10 } }],
+    ];
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: M, right: M, top: HEAD_H + 10, bottom: FOOT_H + 10 },
+      head: [["Component", "Description", "Pricing (annual)"]],
+      body: [...rows, ...summaryRows],
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 8.5, textColor: inkClr, lineColor: lineClr, lineWidth: 0.5, cellPadding: 5 },
+      headStyles: { fillColor: [243, 240, 234], textColor: inkClr, fontStyle: "bold" },
+      columnStyles: { 0: { cellWidth: 100 }, 1: { cellWidth: "auto" }, 2: { cellWidth: 90, halign: "right" } },
+      didDrawPage: drawHeader,
+    });
+
+    y = doc.lastAutoTable.finalY + 24;
+
+    const ensureSpace = h => {
+      if (y + h > pageH - FOOT_H) {
+        doc.addPage();
+        drawHeader();
+        y = HEAD_H + 24;
+      }
+    };
+
+    ensureSpace(14);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...inkClr);
+    doc.text("Notes", M, y);
+    y += 14;
+
+    const validUntil = new Date(Date.now() + 30 * 24 * 3600 * 1000).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+    const accessNote = plan === "II"
+      ? `Under the Infinite Insights™ plan, the Customer is granted access to all AI-enabled clinical use cases available on the Platform for the duration of the license term, including current and future FDA-cleared AI models, without any per-use case or per-module fees.`
+      : `Under the ${curPlan.name} plan, the Customer is granted access to up to ${curPlan.maxUC} AI-enabled clinical use case(s) on the Platform for the duration of the license term.`;
+
+    const notes = [
+      `This proposal is valid until ${validUntil}.`,
+      `Pricing is based on a committed annual imaging volume of ${$n(effVol)} studies. If actual volume exceeds the committed volume in a contract year, such excess shall be invoiced at the applicable prorated rate; volume growth of 5% or less per year shall not be considered excess volume.`,
+      `All invoices are due within 45 days of the invoice date.`,
+      accessNote,
+      `Technical support is provided during regular business hours: Monday–Friday, 9am–8pm EST. Support outside business hours is billed hourly at $100–$250 based on the resource required.`,
+      `Customer agrees to provide timely, reasonable support for requirements identified by TestDynamics during deployment, updates, and upgrades, including IT and clinical personnel availability.`,
+      `Products and services provided under this proposal are intended solely to assist healthcare professionals in their decision-making. The Satori Platform is not a medical device and does not provide medical diagnoses or treatment recommendations.`,
+      `Customer may revoke acceptance of the software within ninety (90) days of the proposal acceptance date by providing written notice to orders@testdynamics.net.`,
+      `This proposal, including all associated documents, is confidential and intended solely for the recipient. It may not be disclosed, copied, distributed, or used for any purpose other than evaluating the proposal without prior written consent from TestDynamics.`,
+    ];
+
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+    notes.forEach((n, i) => {
+      const lines = doc.splitTextToSize(`${i + 1}. ${n}`, pageW - 2 * M);
+      ensureSpace(lines.length * 10 + 4);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...inkClr);
+      doc.text(lines, M, y);
+      y += lines.length * 10 + 4;
+    });
+
+    ensureSpace(90);
+    y += 16;
+    const colW = (pageW - 2 * M - 30) / 2;
+    const sigTop = y;
+    [["TestDynamics Holdings Inc.", 0], [custName, 1]].forEach(([label, i]) => {
+      const x = M + i * (colW + 30);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...inkClr);
+      doc.text(label, x, sigTop);
+      doc.setDrawColor(...inkClr);
+      doc.line(x, sigTop + 34, x + colW, sigTop + 34);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...dimClr);
+      doc.text("Signature", x, sigTop + 44);
+      doc.line(x, sigTop + 66, x + colW, sigTop + 66);
+      doc.text("Date", x, sigTop + 76);
+    });
+
+    const pageCount = doc.internal.getNumberOfPages();
+    for (let p = 1; p <= pageCount; p++) { doc.setPage(p); drawFooter(p, pageCount); }
+
+    doc.save(`Satori-Quote-${custName.replace(/[^a-z0-9]+/gi, "-")}-${new Date().toISOString().slice(0, 10)}.pdf`);
+  };
 
   // ── Render ────────────────────────────────────────────────────────────────
   const TABS = ["1 · Customer", "2 · Modality", "3 · Use Cases", "4 · Quote"];
@@ -435,11 +581,12 @@ export default function QuoteTool() {
             <div style={s.card}>
               <div style={{fontSize:11,fontWeight:500,color:"var(--color-text-secondary)",textTransform:"uppercase",letterSpacing:0.5,marginBottom:8}}>Plan tier</div>
               {PLANS.map(p => {
-                const amt = Math.round(totCr * crPr * p.mult);
+                const auto = planAutoAmt(p);
+                const hasOv = !!planOv[p.id];
                 const over = nApps > p.maxUC && p.maxUC < 999;
                 return (
-                  <button key={p.id} style={s.planBtn(plan===p.id)} onClick={()=>setPlan(p.id)}>
-                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div key={p.id} role="button" tabIndex={0} style={s.planBtn(plan===p.id)} onClick={()=>setPlan(p.id)}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
                       <div>
                         <div style={{fontSize:12,fontWeight:plan===p.id?500:400,color:"var(--color-text-primary)",whiteSpace:"nowrap",marginBottom:2}}>{p.name}</div>
                         <div style={{fontSize:11,color:"var(--color-text-secondary)"}}>
@@ -447,11 +594,15 @@ export default function QuoteTool() {
                           {over && <span style={{color:"var(--color-text-danger)",marginLeft:6}}>⚠ {nApps} selected</span>}
                         </div>
                       </div>
-                      <span style={{fontFamily:"var(--font-mono)",fontWeight:plan===p.id?500:400,fontSize:13,color:plan===p.id?"var(--color-text-primary)":"var(--color-text-secondary)",whiteSpace:"nowrap",marginLeft:8}}>
-                        {totCr>0 ? $c(amt) : "—"}
-                      </span>
+                      <div style={{textAlign:"right"}} onClick={e=>e.stopPropagation()}>
+                        <input
+                          style={{...s.miniInp,width:100,fontWeight:plan===p.id?500:400,color:hasOv?"var(--color-text-info)":(plan===p.id?"var(--color-text-primary)":"var(--color-text-secondary)")}}
+                          value={hasOv ? planOv[p.id] : (totCr>0 ? $n(auto) : "")}
+                          onChange={e=>setPlanOv(prev=>({...prev,[p.id]:e.target.value}))}
+                        />
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -491,23 +642,38 @@ export default function QuoteTool() {
                 </tr></thead>
                 <tbody>
                   {[
-                    {n:"Platform fee",          d:"Annual software license",             cond:effVol>=50000?`Waived (>${$n(50000)} studies)`:null,  amt:pfee},
-                    {n:"Implementation",         d:"TDCS deployment, up to 20 hrs",      cond:effVol>=50000?"Waived":null,                           amt:impl},
-                    {n:`App onboarding ×${nApps}`,d:"$3K/app, waived if >15K studies/app",cond:afee===0?"Waived":null,                              amt:afee},
-                    {n:"User training",           d:"Remote/onsite for physicians",       cond:"Included",                                            amt:0},
-                    {n:"AI orchestration",        d:"Study routing & insights delivery",  cond:"Included",                                            amt:0},
-                    {n:"Smart companion (Snapp)", d:"Desktop app, up to 3 users",         cond:"Included",                                            amt:0},
-                    {n:"Customer support",        d:"Per MSA, incl. software updates",   cond:"Included",                                            amt:0},
-                  ].map(r => (
-                    <tr key={r.n}>
-                      <td style={{...s.td,fontWeight:500,fontSize:12,whiteSpace:"nowrap"}}>{r.n}</td>
-                      <td style={{...s.td,fontSize:11,color:"var(--color-text-secondary)"}}>{r.d}</td>
-                      <td style={s.td}><span style={{fontSize:11,color:r.amt===0?"var(--color-text-success)":"var(--color-text-warning)"}}>{r.cond||"Applies"}</span></td>
-                      <td style={{...s.tdR,fontWeight:r.amt>0?500:400,color:r.amt>0?"var(--color-text-warning)":"var(--color-text-tertiary)"}}>
-                        {r.amt>0 ? $c(r.amt) : "—"}
-                      </td>
-                    </tr>
-                  ))}
+                    {n:"Platform fee",          d:"Annual software license",             key:"pfee", waived:pfeeAuto===0,  amt:pfee},
+                    {n:"Implementation",         d:"TDCS deployment, up to 20 hrs",      key:"impl", waived:implAuto===0,  amt:impl},
+                    {n:`App onboarding ×${nApps}`,d:"$3K/app, waived if >15K studies/app",key:"afee", waived:afeeAuto===0,  amt:afee},
+                    {n:"User training",           d:"Remote/onsite for physicians",       key:null,   waived:false,         amt:0},
+                    {n:"AI orchestration",        d:"Study routing & insights delivery",  key:null,   waived:false,         amt:0},
+                    {n:"Smart companion (Snapp)", d:"Desktop app, up to 3 users",         key:null,   waived:false,         amt:0},
+                    {n:"Customer support",        d:"Per MSA, incl. software updates",   key:null,   waived:false,         amt:0},
+                  ].map(r => {
+                    const status = r.key ? (!feeOn[r.key] ? "Excluded" : r.waived ? "Waived" : "Applies") : "Included";
+                    const statusClr = r.key
+                      ? (!feeOn[r.key] ? "var(--color-text-tertiary)" : r.waived ? "var(--color-text-success)" : "var(--color-text-warning)")
+                      : "var(--color-text-success)";
+                    return (
+                      <tr key={r.n}>
+                        <td style={{...s.td,fontWeight:500,fontSize:12,whiteSpace:"nowrap"}}>{r.n}</td>
+                        <td style={{...s.td,fontSize:11,color:"var(--color-text-secondary)"}}>{r.d}</td>
+                        <td style={s.td}>
+                          {r.key ? (
+                            <label style={{display:"flex",alignItems:"center",gap:5,cursor:"pointer"}}>
+                              <input type="checkbox" checked={feeOn[r.key]} onChange={()=>setFeeOn(p=>({...p,[r.key]:!p[r.key]}))} style={{cursor:"pointer",accentColor:"var(--color-text-info)"}} />
+                              <span style={{fontSize:11,color:statusClr}}>{status}</span>
+                            </label>
+                          ) : (
+                            <span style={{fontSize:11,color:statusClr}}>{status}</span>
+                          )}
+                        </td>
+                        <td style={{...s.tdR,fontWeight:r.amt>0?500:400,color:r.amt>0?"var(--color-text-warning)":"var(--color-text-tertiary)"}}>
+                          {r.amt>0 ? $c(r.amt) : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -538,9 +704,12 @@ export default function QuoteTool() {
             <div style={{...s.card,gridColumn:"1/-1"}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
                 <div style={{fontSize:11,fontWeight:500,color:"var(--color-text-secondary)",textTransform:"uppercase",letterSpacing:0.5}}>Quote text</div>
-                <button style={{...s.btn,background:copied?"var(--color-background-success)":"var(--color-background-secondary)",color:copied?"var(--color-text-success)":"var(--color-text-primary)",transition:"all 0.2s"}} onClick={copyQuote}>
-                  {copied ? "✓ Copied!" : "Copy to clipboard"}
-                </button>
+                <div style={{display:"flex",gap:6}}>
+                  <button style={{...s.btn,background:copied?"var(--color-background-success)":"var(--color-background-secondary)",color:copied?"var(--color-text-success)":"var(--color-text-primary)",transition:"all 0.2s"}} onClick={copyQuote}>
+                    {copied ? "✓ Copied!" : "Copy to clipboard"}
+                  </button>
+                  <button style={s.btnP} onClick={exportPDF}>Export PDF</button>
+                </div>
               </div>
               <pre style={{background:"var(--color-background-tertiary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-md)",padding:"10px 12px",fontSize:11,fontFamily:"var(--font-mono)",whiteSpace:"pre-wrap",margin:0,lineHeight:1.7,color:"var(--color-text-primary)",overflowX:"auto"}}>
                 {buildQuote()}
